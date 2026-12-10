@@ -14,5 +14,9 @@
 		"typescript": "^5.5.2",
 		"vitest": "~5.0.3",
 		"wrangler": "^4"
+	},
+	"dependencies": {
+		"libphonenumber-js": "^1.13.18",
+		"vite": "^8.4.1"
 	}
 }

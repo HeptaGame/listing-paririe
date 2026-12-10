@@ -5,4 +5,11 @@
 	"observability": {
 		"enabled": true,
 	},
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "listing-prairie",
+			"database_id": "fddbff74-7975-44f4-bf49-e352fc1a0345"
+		}
+	]
 }

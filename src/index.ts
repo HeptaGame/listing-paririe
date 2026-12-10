@@ -11,8 +11,14 @@
  * Learn more at https://developers.cloudflare.com/workers/
  */
 
+import { handleHtmlRoute } from "./routes/html";
+
 export default {
 	async fetch(request, env, ctx): Promise<Response> {
-		return new Response("Hello World!");
+		const html = await handleHtmlRoute(request, env as { DB: D1Database });
+		if (html) {
+			return html;
+		}
+		return new Response("Not found", { status: 404 });
 	},
 } satisfies ExportedHandler<Env>;
