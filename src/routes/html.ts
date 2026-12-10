@@ -41,8 +41,8 @@ const HTML = (body: string, title: string = "Listing Prairie", auth?: AuthContex
 		nav .spacer { flex: 1; }
 		.form-group { margin-bottom: 1rem; }
 		label { display: block; margin-bottom: 0.3rem; font-weight: 600; }
-		input, select, textarea { width: 100%; padding: 0.5rem; border: 1px solid #ccc; border-radius: 0.4rem; font-size: 1rem; box-sizing: border-box; }
-		input[type="checkbox"] { width: auto; }
+		input:not([type="checkbox"]), select, textarea { width: 100%; padding: 0.5rem; border: 1px solid #ccc; border-radius: 0.4rem; font-size: 1rem; box-sizing: border-box; }
+		input[type="checkbox"] { width: 1.2rem; height: 1.2rem; padding: 0; }
 		.badge { padding: 0.15rem 0.5rem; border-radius: 999px; font-size: 0.75rem; border: 1px solid #999; }
 	</style>
 </head>
