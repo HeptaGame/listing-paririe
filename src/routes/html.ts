@@ -39,6 +39,11 @@ const HTML = (body: string, title: string = "Listing Prairie", auth?: AuthContex
 		nav { display: flex; gap: 1rem; align-items: center; margin-bottom: 1.5rem; flex-wrap: wrap; }
 		nav a { text-decoration: none; padding: 0.5rem 1rem; border-radius: 0.4rem; border: 1px solid #999; }
 		nav .spacer { flex: 1; }
+		nav .view-menu { position: relative; order: -1; }
+		nav .view-menu summary { list-style: none; cursor: pointer; padding: 0.5rem 1rem; border: 1px solid #999; border-radius: 0.4rem; }
+		nav .view-menu summary::-webkit-details-marker { display: none; }
+		nav .view-menu-links { position: absolute; z-index: 1; top: calc(100% + 0.35rem); left: 0; display: grid; min-width: 13rem; gap: 0.4rem; padding: 0.5rem; border: 1px solid #ddd; border-radius: 0.5rem; background: white; box-shadow: 0 0.25rem 0.75rem #0002; }
+		nav .view-menu-links a { white-space: nowrap; }
 		.form-group { margin-bottom: 1rem; }
 		label { display: block; margin-bottom: 0.3rem; font-weight: 600; }
 		input:not([type="checkbox"]), select, textarea { width: 100%; padding: 0.5rem; border: 1px solid #ccc; border-radius: 0.4rem; font-size: 1rem; box-sizing: border-box; }
@@ -50,7 +55,6 @@ const HTML = (body: string, title: string = "Listing Prairie", auth?: AuthContex
 	<header>
 		<nav>
 			<a href="/" style="font-weight:bold; font-size:1.2rem;">🌿 Listing Prairie</a>
-			<div class="spacer"></div>
 			${auth ? navLinks(auth) : `<a href="/login">Connexion</a>`}
 		</nav>
 	</header>
@@ -69,10 +73,10 @@ function escapeHtml(s: string): string {
 
 function navLinks(auth: AuthContext): string {
 	if (!auth.isAuthenticated) {
-		return `<a href="/login">Connexion</a>`;
+		return `<div class="spacer"></div><a href="/login">Connexion</a>`;
 	}
 	const roleLabel = auth.isAdmin ? "Admin" : auth.user?.username || "Utilisateur";
-	return `<a href="/">Prairies</a><a href="/kanban">Kanban</a><a href="/rapport">Rapport</a>${auth.isAdmin ? `<a href="/users">Utilisateurs</a>` : ""}<span style="color:#666;">${roleLabel}</span><a href="/logout" style="color:#dc2626;">Déconnexion</a>`;
+	return `<details class="view-menu"><summary aria-label="Menu des vues" title="Menu des vues">≡</summary><div class="view-menu-links"><a href="/prairies">Prairies</a><a href="/kanban">Kanban</a><a href="/rapport">Rapport</a>${auth.isAdmin ? `<a href="/users">Panneau administrateur</a>` : ""}</div></details><div class="spacer"></div><span style="color:#666;">${roleLabel}</span><a href="/logout" style="color:#dc2626;">Déconnexion</a>`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -395,7 +399,7 @@ export async function handleHtmlRoute(
 	}
 
 	if (path === "/") {
-		return Response.redirect(new URL("/prairies", request.url).toString(), 302);
+		return Response.redirect(new URL("/rapport", request.url).toString(), 302);
 	}
 
 	if (path === "/prairies") {
@@ -1633,7 +1637,7 @@ async function handleUsers(request: Request, env: Env): Promise<Response> {
 	`).join("");
 
 	return new Response(HTML(`
-		<h1>Gestion des utilisateurs</h1>
+		<h1>Panneau administrateur</h1>
 		<table>
 			<thead><tr><th>Identifiant</th><th>Rôle</th><th>Créé le</th><th>Modifier rôle</th><th>Actions</th></tr></thead>
 			<tbody>${rows}</tbody>
@@ -1641,7 +1645,7 @@ async function handleUsers(request: Request, env: Env): Promise<Response> {
 		<p style="color:#666; font-size:0.9rem; margin-top:1rem;">
 			Un administrateur peut réinitialiser le mot de passe de tout utilisateur.
 		</p>
-	`, "Utilisateurs", auth), { headers: { "Content-Type": "text/html; charset=utf-8" } });
+	`, "Panneau administrateur", auth), { headers: { "Content-Type": "text/html; charset=utf-8" } });
 }
 
 /* ------------------------------------------------------------------ */
