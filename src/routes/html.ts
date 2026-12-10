@@ -76,7 +76,7 @@ function navLinks(auth: AuthContext): string {
 		return `<div class="spacer"></div><a href="/login">Connexion</a>`;
 	}
 	const roleLabel = auth.isAdmin ? "Admin" : auth.user?.username || "Utilisateur";
-	return `<details class="view-menu"><summary aria-label="Menu des vues" title="Menu des vues">≡</summary><div class="view-menu-links"><a href="/prairies">Prairies</a><a href="/kanban">Kanban</a><a href="/rapport">Rapport</a>${auth.isAdmin ? `<a href="/users">Panneau administrateur</a>` : ""}</div></details><div class="spacer"></div><span style="color:#666;">${roleLabel}</span><a href="/logout" style="color:#dc2626;">Déconnexion</a>`;
+	return `<details class="view-menu"><summary aria-label="Menu des vues" title="Menu des vues">≡</summary><div class="view-menu-links"><a href="/rapport">Rapport</a><a href="/prairies">Tableau</a><a href="/kanban">Kanban</a>${auth.isAdmin ? `<a href="/users">Panneau administrateur</a>` : ""}</div></details><div class="spacer"></div><span style="color:#666;">${roleLabel}</span><a href="/logout" style="color:#dc2626;">Déconnexion</a>`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -252,14 +252,7 @@ const prairiesListPage = (
 			<datalist id="filter-fields">${fieldsDatalist}</datalist>
 			${knownValuesHtml}
 			<button id="applyFilter" class="btn primary">Appliquer</button>
-			${auth.isAdmin ? `<a href="/prairie/new" class="btn primary">+ Nouvelle prairie</a>
-			<form method="GET" action="/prairies/export" style="display:inline;">
-				<button type="submit" class="btn">📥 Exporter CSV</button>
-			</form>
-			<form method="POST" action="/prairies/import" enctype="multipart/form-data" style="display:inline;">
-				<input type="file" name="file" accept=".csv" style="margin:0 0.5rem;">
-				<button type="submit" class="btn">📤 Importer CSV</button>
-			</form>` : ""}
+			${auth.isAdmin ? `<a href="/prairie/new" class="btn primary">+ Nouvelle prairie</a>` : ""}
 		</div>
 		<table>
 			<thead>
@@ -1009,7 +1002,9 @@ async function handlePrairieDelete(request: Request, env: Env): Promise<Response
 const kanbanPage = (
 	auth: AuthContext,
 	statuts: any[],
-	prairiesByStatut: Map<number, any[]>
+	prairiesByStatut: Map<number, any[]>,
+	filter: string | null,
+	error: string | null
 ) => {
 	const columnsHtml = statuts
 		.map((s) => {
@@ -1048,6 +1043,12 @@ const kanbanPage = (
 		<p style="color:#666; font-size:0.9rem; margin-bottom:1rem;">
 			Glissez une prairie d'une colonne à l'autre pour changer son statut.
 		</p>
+		${flashHtml(error, "error")}
+		<form method="GET" action="/kanban" style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap; margin-bottom:1rem;">
+			<input type="text" name="q" placeholder="Filtre (champ:valeur, prix:min:250...)" value="${escapeHtml(filter ?? "")}" style="flex:1; min-width:200px;">
+			<button type="submit" class="btn primary">Appliquer</button>
+			${auth.isAdmin ? `<a href="/prairie/new" class="btn primary">+ Nouvelle carte</a>` : ""}
+		</form>
 		<div style="display:flex; gap:1rem; flex-wrap:wrap;">${columnsHtml}</div>
 		<p style="margin-top:1rem;"><a href="/prairies" class="btn">Retour au tableau</a></p>
 		<script>
@@ -1109,6 +1110,12 @@ const kanbanPage = (
 
 async function handleKanban(request: Request, env: Env): Promise<Response> {
 	const auth = await buildAuthContext(request, env);
+	const url = new URL(request.url);
+	const filter = url.searchParams.get("q") || null;
+	const parsedFilter = filter ? parseFilter(filter) : null;
+	const filterError = parsedFilter?.error ?? null;
+	const whereClause = parsedFilter && !parsedFilter.error ? parsedFilter.sql : "1=1";
+	const params = parsedFilter && !parsedFilter.error ? parsedFilter.params : [];
 
 	const statuts = await env.DB.prepare("SELECT * FROM statuts ORDER BY position ASC").all<any>();
 	const prairies = await env.DB.prepare(`
@@ -1116,8 +1123,9 @@ async function handleKanban(request: Request, env: Env): Promise<Response> {
 		FROM prairies p
 		LEFT JOIN statuts s ON s.id = p.statut_id
 		LEFT JOIN users u ON u.id = p.attribution_user_id
+		WHERE ${whereClause}
 		ORDER BY p.nom ASC
-	`).all<any>();
+	`).bind(...params).all<any>();
 
 	const prairiesByStatut = new Map<number, any[]>();
 	statuts.results.forEach((s) => prairiesByStatut.set(s.id, []));
@@ -1128,7 +1136,7 @@ async function handleKanban(request: Request, env: Env): Promise<Response> {
 	});
 
 	return new Response(
-		kanbanPage(auth, statuts.results, prairiesByStatut),
+		kanbanPage(auth, statuts.results, prairiesByStatut, filter, filterError),
 		{ headers: { "Content-Type": "text/html; charset=utf-8" } }
 	);
 }
@@ -1638,6 +1646,15 @@ async function handleUsers(request: Request, env: Env): Promise<Response> {
 
 	return new Response(HTML(`
 		<h1>Panneau administrateur</h1>
+		<div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap; margin-bottom:1rem;">
+			<form method="GET" action="/prairies/export" style="display:inline;">
+				<button type="submit" class="btn">📥 Exporter CSV</button>
+			</form>
+			<form method="POST" action="/prairies/import" enctype="multipart/form-data" style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
+				<input type="file" name="file" accept=".csv" required style="margin:0;">
+				<button type="submit" class="btn">📤 Importer CSV</button>
+			</form>
+		</div>
 		<table>
 			<thead><tr><th>Identifiant</th><th>Rôle</th><th>Créé le</th><th>Modifier rôle</th><th>Actions</th></tr></thead>
 			<tbody>${rows}</tbody>
