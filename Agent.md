@@ -24,8 +24,9 @@ Essais précédents : Trello, Monday.com, Plane — abandonnés (import échoué
 - Session via identifiant aléatoire côté serveur (cookie), durée très longue pour éviter les reconnexions fréquentes.
 - Photos de profil pour chaque utilisateur.
 - Permissions par rôles.
-- Identifiant inconnu → connexion en tant qu'**invité** : ne voit rien tant qu'un admin ne l'a pas validé et attribué un rôle.
-- Un ou plusieurs admins peuvent promouvoir un invité vers les permissions voulues.
+- Identifiant inconnu saisi sur la page de connexion → création d'une **candidature** avec identifiant et mot de passe haché.
+- Le candidat ne voit qu'un message configurable par les admins et un bouton pour supprimer sa candidature.
+- Les admins peuvent accepter une candidature en attribuant les droits de lecture, d'écriture ou d'administration, ou la refuser.
 
 ---
 

@@ -6,6 +6,7 @@ import {
 	setSessionCookie,
 	clearSessionCookie,
 	readSessionCookie,
+	generateToken,
 } from "../lib/session";
 import { buildAuthContext, type AuthContext } from "../middleware/auth";
 import {
@@ -16,7 +17,7 @@ import {
 } from "../lib/validator";
 import { parseFilter, FILTER_FIELD_NAMES, FILTER_KNOWN_VALUES } from "../lib/filter";
 
-const HTML = (body: string, title: string = "Listing Prairie", auth?: AuthContext) => `<!DOCTYPE html>
+const HTML = (body: string, title: string = "Listing Prairie", auth?: AuthContext, applicationPage = false) => `<!DOCTYPE html>
 <html lang="fr">
 <head>
 	<meta charset="UTF-8">
@@ -52,12 +53,12 @@ const HTML = (body: string, title: string = "Listing Prairie", auth?: AuthContex
 	</style>
 </head>
 <body>
-	<header>
+	${applicationPage ? "" : `<header>
 		<nav>
 			<a href="/" style="font-weight:bold; font-size:1.2rem;">🌿 Listing Prairie</a>
 			${auth ? navLinks(auth) : `<a href="/login">Connexion</a>`}
 		</nav>
-	</header>
+	</header>`}
 	${body}
 </body>
 </html>`;
@@ -79,6 +80,10 @@ function navLinks(auth: AuthContext): string {
 	return `<details class="view-menu"><summary aria-label="Menu des vues" title="Menu des vues">≡</summary><div class="view-menu-links"><a href="/rapport">Rapport</a><a href="/prairies">Tableau</a><a href="/kanban">Kanban</a>${auth.isAdmin ? `<a href="/users">Panneau administrateur</a>` : ""}</div></details><div class="spacer"></div><span style="color:#666;">${roleLabel}</span><a href="/logout" style="color:#dc2626;">Déconnexion</a>`;
 }
 
+function canWrite(auth: AuthContext): boolean {
+	return auth.user?.role === "admin" || auth.user?.role === "editeur";
+}
+
 /* ------------------------------------------------------------------ */
 /* LOGIN                                                              */
 /* ------------------------------------------------------------------ */
@@ -98,14 +103,69 @@ const loginPage = (error: string | null) => HTML(`
 		<button type="submit" class="btn primary">Se connecter</button>
 	</form>
 	<p style="margin-top:1rem; color:#666; font-size:0.9rem;">
-		Premier accès ? Un administrateur doit créer votre compte.
+		Pas encore de compte ? Saisissez l’identifiant et le mot de passe que vous souhaitez utiliser : votre demande sera envoyée aux administrateurs.
 	</p>
 `, "Connexion");
+
+const APPLICATION_COOKIE_NAME = "lp_application";
+const APPLICATION_SESSION_DAYS = 30;
+
+function setApplicationCookie(response: Response, token: string): Response {
+	const expiresAt = new Date();
+	expiresAt.setDate(expiresAt.getDate() + APPLICATION_SESSION_DAYS);
+	const headers = new Headers(response.headers);
+	headers.append("Set-Cookie", `${APPLICATION_COOKIE_NAME}=${token}; HttpOnly; SameSite=Lax; Secure; Path=/; Expires=${expiresAt.toUTCString()}`);
+	return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
+function clearApplicationCookie(response: Response): Response {
+	const headers = new Headers(response.headers);
+	headers.append("Set-Cookie", `${APPLICATION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Secure; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT`);
+	return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
+function readApplicationCookie(request: Request): string | null {
+	const cookie = request.headers.get("Cookie");
+	const match = cookie?.match(new RegExp(`(?:^|; )${APPLICATION_COOKIE_NAME}=([^;]+)`));
+	return match?.[1] ?? null;
+}
+
+async function getApplicationSession(request: Request, env: Env): Promise<number | null> {
+	const token = readApplicationCookie(request);
+	if (!token) return null;
+
+	const session = await env.DB.prepare(
+		"SELECT application_id, expires_at FROM account_application_sessions WHERE token = ?"
+	).bind(token).first<{ application_id: number; expires_at: string }>();
+
+	if (!session) return null;
+	if (new Date(session.expires_at) < new Date()) {
+		await env.DB.prepare("DELETE FROM account_application_sessions WHERE token = ?").bind(token).run();
+		return null;
+	}
+	return session.application_id;
+}
+
+async function createApplicationSession(env: Env, applicationId: number): Promise<string> {
+	const token = generateToken();
+	const expiresAt = new Date();
+	expiresAt.setDate(expiresAt.getDate() + APPLICATION_SESSION_DAYS);
+	await env.DB.prepare(
+		"INSERT INTO account_application_sessions (token, application_id, expires_at) VALUES (?, ?, ?)"
+	).bind(token, applicationId, expiresAt.toISOString()).run();
+	return token;
+}
 
 async function handleLogin(request: Request, env: Env): Promise<Response> {
 	const formData = await request.formData();
 	const username = (formData.get("username") as string) || "";
 	const password = (formData.get("password") as string) || "";
+	const invalidCredentials = () => new Response(loginPage("Identifiant ou mot de passe incorrect."), {
+		status: 200,
+		headers: { "Content-Type": "text/html; charset=utf-8" },
+	});
+
+	if (!username.trim() || !password) return invalidCredentials();
 
 	const user = await env.DB.prepare(
 		"SELECT id, username, password_hash, role FROM users WHERE username = ?"
@@ -114,10 +174,32 @@ async function handleLogin(request: Request, env: Env): Promise<Response> {
 		.first<{ id: number; username: string; password_hash: string; role: string }>();
 
 	if (!user || !(await verifyPassword(password, user.password_hash))) {
-		return new Response(loginPage("Identifiant ou mot de passe incorrect."), {
-			status: 200,
-			headers: { "Content-Type": "text/html; charset=utf-8" },
-		});
+		if (user) return invalidCredentials();
+
+		const application = await env.DB.prepare(
+			"SELECT id, password_hash FROM account_applications WHERE username = ?"
+		).bind(username).first<{ id: number; password_hash: string }>();
+
+		if (application) {
+			if (!(await verifyPassword(password, application.password_hash))) return invalidCredentials();
+			const token = await createApplicationSession(env, application.id);
+			return setApplicationCookie(
+				Response.redirect(new URL("/candidature", request.url).toString(), 302),
+				token
+			);
+		}
+
+		if (username.length > 100 || password.length > 1024) return invalidCredentials();
+		const passwordHash = await hashPassword(password);
+		const result = await env.DB.prepare(
+			"INSERT INTO account_applications (username, password_hash) VALUES (?, ?)"
+		).bind(username, passwordHash).run();
+		const applicationId = Number(result.meta.last_row_id);
+		const token = await createApplicationSession(env, applicationId);
+		return setApplicationCookie(
+			Response.redirect(new URL("/candidature", request.url).toString(), 302),
+			token
+		);
 	}
 
 	const expiresAt = new Date();
@@ -138,8 +220,90 @@ async function handleLogout(request: Request, env: Env): Promise<Response> {
 	if (token) {
 		await destroySession(env, token);
 	}
+	const applicationToken = readApplicationCookie(request);
+	if (applicationToken) {
+		await env.DB.prepare("DELETE FROM account_application_sessions WHERE token = ?")
+			.bind(applicationToken).run();
+	}
 	const response = Response.redirect(new URL("/login", request.url).toString(), 302);
-	return clearSessionCookie(response);
+	return clearApplicationCookie(clearSessionCookie(response));
+}
+
+async function handleApplicationPage(request: Request, env: Env, applicationId: number): Promise<Response> {
+	const [application, messageRow] = await Promise.all([
+		env.DB.prepare("SELECT username, created_at FROM account_applications WHERE id = ?")
+			.bind(applicationId).first<{ username: string; created_at: string }>(),
+		env.DB.prepare("SELECT value FROM app_settings WHERE key = 'application_message'")
+			.first<{ value: string }>(),
+	]);
+	if (!application) {
+		return clearApplicationCookie(Response.redirect(new URL("/login", request.url).toString(), 302));
+	}
+	return new Response(HTML(`
+		<h1>Candidature en attente</h1>
+		<p>${escapeHtml(messageRow?.value ?? "Votre demande est en attente de validation par un administrateur.")}</p>
+		<p>Identifiant demandé : <strong>${escapeHtml(application.username)}</strong></p>
+		<form method="POST" action="/candidature/supprimer" onsubmit="return confirm('Supprimer votre candidature ?')">
+			<button type="submit" class="btn danger">Supprimer ma candidature</button>
+		</form>
+	`, "Candidature en attente", undefined, true), { headers: { "Content-Type": "text/html; charset=utf-8" } });
+}
+
+async function handleApplicationDelete(request: Request, env: Env, applicationId: number): Promise<Response> {
+	const token = readApplicationCookie(request);
+	await env.DB.prepare("DELETE FROM account_applications WHERE id = ?").bind(applicationId).run();
+	const response = Response.redirect(new URL("/login", request.url).toString(), 302);
+	return token ? clearApplicationCookie(response) : response;
+}
+
+async function handleApplicationApproval(request: Request, env: Env): Promise<Response> {
+	const auth = await buildAuthContext(request, env);
+	if (!auth.isAdmin) return new Response("Accès réservé aux administrateurs", { status: 403 });
+
+	const match = new URL(request.url).pathname.match(/^\/applications\/(\d+)\/approve$/);
+	if (!match) return new Response("Candidature invalide", { status: 400 });
+	const formData = await request.formData();
+	const role = String(formData.get("role") || "");
+	if (!["admin", "editeur", "lecteur"].includes(role)) {
+		return new Response("Rôle invalide", { status: 400 });
+	}
+
+	const applicationId = Number(match[1]);
+	const application = await env.DB.prepare(
+		"SELECT id FROM account_applications WHERE id = ?"
+	).bind(applicationId).first<{ id: number }>();
+	if (!application) return new Response("Candidature introuvable", { status: 404 });
+
+	await env.DB.batch([
+		env.DB.prepare(
+			"INSERT INTO users (username, password_hash, role) SELECT username, password_hash, ? FROM account_applications WHERE id = ?"
+		).bind(role, applicationId),
+		env.DB.prepare("DELETE FROM account_applications WHERE id = ?").bind(applicationId),
+	]);
+	return Response.redirect(new URL("/users", request.url).toString(), 302);
+}
+
+async function handleApplicationRejection(request: Request, env: Env): Promise<Response> {
+	const auth = await buildAuthContext(request, env);
+	if (!auth.isAdmin) return new Response("Accès réservé aux administrateurs", { status: 403 });
+	const match = new URL(request.url).pathname.match(/^\/applications\/(\d+)\/delete$/);
+	if (!match) return new Response("Candidature invalide", { status: 400 });
+	await env.DB.prepare("DELETE FROM account_applications WHERE id = ?").bind(Number(match[1])).run();
+	return Response.redirect(new URL("/users", request.url).toString(), 302);
+}
+
+async function handleApplicationMessageUpdate(request: Request, env: Env): Promise<Response> {
+	const auth = await buildAuthContext(request, env);
+	if (!auth.isAdmin) return new Response("Accès réservé aux administrateurs", { status: 403 });
+	const formData = await request.formData();
+	const message = String(formData.get("message") || "").trim();
+	if (!message || message.length > 2000) {
+		return new Response("Le message est requis et doit faire au maximum 2000 caractères.", { status: 400 });
+	}
+	await env.DB.prepare(
+		"INSERT INTO app_settings (key, value) VALUES ('application_message', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+	).bind(message).run();
+	return Response.redirect(new URL("/users", request.url).toString(), 302);
 }
 
 /* ------------------------------------------------------------------ */
@@ -227,8 +391,8 @@ const prairiesListPage = (
 			<td><span class="badge" style="background:${p.statut_couleur || "#999"}; color:white;">${escapeHtml(p.statut_nom ?? "")}</span></td>
 			<td>${escapeHtml(p.attribution_username ?? "")}</td>
 			<td>
-				${auth.isAdmin ? `<a href="/prairie/edit/${p.id}" class="btn small">Modifier</a>` : ""}
-				${auth.isAdmin ? `<a href="/prairie/delete/${p.id}" class="btn small btn danger" onclick="return confirm('Supprimer cette prairie ?')">Supprimer</a>` : ""}
+				${canWrite(auth) ? `<a href="/prairie/edit/${p.id}" class="btn small">Modifier</a>` : ""}
+				${canWrite(auth) ? `<a href="/prairie/delete/${p.id}" class="btn small btn danger" onclick="return confirm('Supprimer cette prairie ?')">Supprimer</a>` : ""}
 			</td>
 		</tr>
 	`).join("");
@@ -252,7 +416,7 @@ const prairiesListPage = (
 			<datalist id="filter-fields">${fieldsDatalist}</datalist>
 			${knownValuesHtml}
 			<button id="applyFilter" class="btn primary">Appliquer</button>
-			${auth.isAdmin ? `<a href="/prairie/new" class="btn primary">+ Nouvelle prairie</a>` : ""}
+			${canWrite(auth) ? `<a href="/prairie/new" class="btn primary">+ Nouvelle prairie</a>` : ""}
 		</div>
 		<table>
 			<thead>
@@ -358,6 +522,14 @@ export async function handleHtmlRoute(
 	const method = request.method;
 
 	const auth = await buildAuthContext(request, env);
+
+	const applicationId = await getApplicationSession(request, env);
+	if (applicationId !== null && path !== "/logout") {
+		if (path === "/candidature/supprimer" && method === "POST") {
+			return handleApplicationDelete(request, env, applicationId);
+		}
+		return handleApplicationPage(request, env, applicationId);
+	}
 
 	if (path === "/login") {
 		if (method === "GET") {
@@ -484,6 +656,18 @@ export async function handleHtmlRoute(
 
 	if (path === "/users") {
 		return handleUsers(request, env);
+	}
+
+	if (path.startsWith("/applications/") && path.endsWith("/approve") && method === "POST") {
+		return handleApplicationApproval(request, env);
+	}
+
+	if (path.startsWith("/applications/") && path.endsWith("/delete") && method === "POST") {
+		return handleApplicationRejection(request, env);
+	}
+
+	if (path === "/users/application-message" && method === "POST") {
+		return handleApplicationMessageUpdate(request, env);
 	}
 
 	if (path.startsWith("/users/") && path.endsWith("/role")) {
@@ -751,8 +935,8 @@ const prairieFormPage = (
 
 async function handlePrairieNew(request: Request, env: Env): Promise<Response> {
 	const auth = await buildAuthContext(request, env);
-	if (!auth.isAdmin) {
-		return new Response("<h1>Accès réservé aux administrateurs</h1><a href='/prairies'>Retour</a>", {
+	if (!canWrite(auth)) {
+		return new Response("<h1>Accès réservé aux membres ayant les droits d’écriture</h1><a href='/prairies'>Retour</a>", {
 			status: 403,
 			headers: { "Content-Type": "text/html; charset=utf-8" },
 		});
@@ -772,6 +956,9 @@ async function handlePrairieCreate(
 	statuts: any[]
 ): Promise<Response> {
 	const auth = await buildAuthContext(request, env);
+	if (!canWrite(auth)) {
+		return new Response("<h1>Accès réservé aux membres ayant les droits d’écriture</h1>", { status: 403 });
+	}
 	const formData = await request.formData();
 	const telephone = (formData.get("telephone") as string) || null;
 
@@ -839,8 +1026,8 @@ async function handlePrairieCreate(
 
 async function handlePrairieEdit(request: Request, env: Env): Promise<Response> {
 	const auth = await buildAuthContext(request, env);
-	if (!auth.isAdmin) {
-		return new Response("<h1>Accès réservé aux administrateurs</h1><a href='/prairies'>Retour</a>", {
+	if (!canWrite(auth)) {
+		return new Response("<h1>Accès réservé aux membres ayant les droits d’écriture</h1><a href='/prairies'>Retour</a>", {
 			status: 403,
 			headers: { "Content-Type": "text/html; charset=utf-8" },
 		});
@@ -873,6 +1060,9 @@ async function handlePrairieUpdate(
 	statuts: any[]
 ): Promise<Response> {
 	const auth = await buildAuthContext(request, env);
+	if (!canWrite(auth)) {
+		return new Response("<h1>Accès réservé aux membres ayant les droits d’écriture</h1>", { status: 403 });
+	}
 	const formData = await request.formData();
 	const telephone = (formData.get("telephone") as string) || null;
 
@@ -971,8 +1161,8 @@ async function handlePrairieUpdate(
 
 async function handlePrairieDelete(request: Request, env: Env): Promise<Response> {
 	const auth = await buildAuthContext(request, env);
-	if (!auth.isAdmin) {
-		return new Response("<h1>Accès réservé aux administrateurs</h1><a href='/prairies'>Retour</a>", {
+	if (!canWrite(auth)) {
+		return new Response("<h1>Accès réservé aux membres ayant les droits d’écriture</h1><a href='/prairies'>Retour</a>", {
 			status: 403,
 			headers: { "Content-Type": "text/html; charset=utf-8" },
 		});
@@ -1012,7 +1202,7 @@ const kanbanPage = (
 			const cardsHtml = cols
 				.map(
 					(p) => `
-				<div draggable="true" 
+				<div draggable="${canWrite(auth)}"
 					data-id="${p.id}" 
 					data-statut="${p.statut_id}"
 					style="border:1px solid #ccc; border-radius:0.5rem; padding:0.5rem; margin-bottom:0.5rem; background:${s.couleur || "#fff"}22; cursor:move;">
@@ -1047,7 +1237,7 @@ const kanbanPage = (
 		<form method="GET" action="/kanban" style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap; margin-bottom:1rem;">
 			<input type="text" name="q" placeholder="Filtre (champ:valeur, prix:min:250...)" value="${escapeHtml(filter ?? "")}" style="flex:1; min-width:200px;">
 			<button type="submit" class="btn primary">Appliquer</button>
-			${auth.isAdmin ? `<a href="/prairie/new" class="btn primary">+ Nouvelle carte</a>` : ""}
+			${canWrite(auth) ? `<a href="/prairie/new" class="btn primary">+ Nouvelle carte</a>` : ""}
 		</form>
 		<div style="display:flex; gap:1rem; flex-wrap:wrap;">${columnsHtml}</div>
 		<p style="margin-top:1rem;"><a href="/prairies" class="btn">Retour au tableau</a></p>
@@ -1144,9 +1334,9 @@ async function handleKanban(request: Request, env: Env): Promise<Response> {
 async function handlePrairieStatutUpdate(request: Request, env: Env): Promise<Response> {
 	const auth = await buildAuthContext(request, env);
 
-	if (!auth.isAuthenticated) {
-		return new Response(JSON.stringify({ error: "Non authentifié" }), {
-			status: 401,
+	if (!canWrite(auth)) {
+		return new Response(JSON.stringify({ error: auth.isAuthenticated ? "Droits d’écriture requis" : "Non authentifié" }), {
+			status: auth.isAuthenticated ? 403 : 401,
 			headers: { "Content-Type": "application/json" },
 		});
 	}
@@ -1622,6 +1812,12 @@ async function handleUsers(request: Request, env: Env): Promise<Response> {
 	}
 
 	const users = await env.DB.prepare("SELECT id, username, role, created_at FROM users ORDER BY username ASC").all<any>();
+	const applications = await env.DB.prepare(
+		"SELECT id, username, created_at FROM account_applications ORDER BY created_at ASC"
+	).all<{ id: number; username: string; created_at: string }>();
+	const messageRow = await env.DB.prepare(
+		"SELECT value FROM app_settings WHERE key = 'application_message'"
+	).first<{ value: string }>();
 
 	const rows = users.results.map((u: any) => `
 		<tr>
@@ -1632,7 +1828,7 @@ async function handleUsers(request: Request, env: Env): Promise<Response> {
 				<form method="POST" action="/users/${u.id}/role" style="display:inline;" onsubmit="return confirm('Changer le rôle ?')">
 					<select name="role">
 						<option value="admin" ${u.role === "admin" ? "selected" : ""}>Admin</option>
-						<option value="editeur" ${u.role === "editeur" ? "selected" : ""}>Éditeur</option>
+						<option value="editeur" ${u.role === "editeur" ? "selected" : ""}>Écriture</option>
 						<option value="lecteur" ${u.role === "lecteur" ? "selected" : ""}>Lecteur</option>
 					</select>
 					<button type="submit" class="btn small">OK</button>
@@ -1643,9 +1839,40 @@ async function handleUsers(request: Request, env: Env): Promise<Response> {
 			</td>
 		</tr>
 	`).join("");
+	const applicationRows = applications.results.map((application) => `
+		<tr>
+			<td>${escapeHtml(application.username)}</td>
+			<td>${escapeHtml(application.created_at)}</td>
+			<td>
+				<form method="POST" action="/applications/${application.id}/approve" style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
+					<select name="role" aria-label="Rôle à attribuer">
+						<option value="lecteur">Lecture</option>
+						<option value="editeur">Écriture</option>
+						<option value="admin">Clés du royaume (admin)</option>
+					</select>
+					<button type="submit" class="btn small btn primary">Accepter</button>
+				</form>
+				<form method="POST" action="/applications/${application.id}/delete" onsubmit="return confirm('Refuser et supprimer cette candidature ?')">
+					<button type="submit" class="btn small btn danger">Refuser</button>
+				</form>
+			</td>
+		</tr>
+	`).join("");
 
 	return new Response(HTML(`
 		<h1>Panneau administrateur</h1>
+		<h2>Candidatures en attente (${applications.results.length})</h2>
+		${applications.results.length ? `<table>
+			<thead><tr><th>Identifiant</th><th>Demandée le</th><th>Décision</th></tr></thead>
+			<tbody>${applicationRows}</tbody>
+		</table>` : "<p>Aucune candidature en attente.</p>"}
+		<h2>Message affiché aux candidats</h2>
+		<form method="POST" action="/users/application-message">
+			<label for="application-message">Message</label>
+			<textarea id="application-message" name="message" rows="4" maxlength="2000" required>${escapeHtml(messageRow?.value ?? "Votre demande de compte est en attente de validation par un administrateur.")}</textarea>
+			<button type="submit" class="btn">Enregistrer le message</button>
+		</form>
+		<h2>Comptes actifs</h2>
 		<div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap; margin-bottom:1rem;">
 			<form method="GET" action="/prairies/export" style="display:inline;">
 				<button type="submit" class="btn">📥 Exporter CSV</button>
