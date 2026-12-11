@@ -77,7 +77,10 @@ function navLinks(auth: AuthContext): string {
 		return `<div class="spacer"></div><a href="/login">Connexion</a>`;
 	}
 	const roleLabel = auth.isAdmin ? "Admin" : auth.user?.username || "Utilisateur";
-	return `<details class="view-menu"><summary aria-label="Menu des vues" title="Menu des vues">≡</summary><div class="view-menu-links"><a href="/rapport">Rapport</a><a href="/prairies">Tableau</a><a href="/kanban">Kanban</a>${auth.isAdmin ? `<a href="/users">Panneau administrateur</a>` : ""}</div></details><div class="spacer"></div><span style="color:#666;">${roleLabel}</span><a href="/logout" style="color:#dc2626;">Déconnexion</a>`;
+	const historiqueLink = (auth.isAdmin || auth.user?.role === "editeur")
+		? `<a href="/historique">Historique de Modification</a>`
+		: "";
+	return `<details class="view-menu"><summary aria-label="Menu des vues" title="Menu des vues">≡</summary><div class="view-menu-links"><a href="/rapport">Rapport</a><a href="/prairies">Tableau</a><a href="/kanban">Kanban</a>${historiqueLink}${auth.isAdmin ? `<a href="/users">Panneau administrateur</a>` : ""}</div></details><div class="spacer"></div><span style="color:#666;">${roleLabel}</span><a href="/logout" style="color:#dc2626;">Déconnexion</a>`;
 }
 
 function canWrite(auth: AuthContext): boolean {
@@ -270,8 +273,8 @@ async function handleApplicationApproval(request: Request, env: Env): Promise<Re
 
 	const applicationId = Number(match[1]);
 	const application = await env.DB.prepare(
-		"SELECT id FROM account_applications WHERE id = ?"
-	).bind(applicationId).first<{ id: number }>();
+		"SELECT id, username FROM account_applications WHERE id = ?"
+	).bind(applicationId).first<{ id: number; username: string }>();
 	if (!application) return new Response("Candidature introuvable", { status: 404 });
 
 	await env.DB.batch([
@@ -280,6 +283,7 @@ async function handleApplicationApproval(request: Request, env: Env): Promise<Re
 		).bind(role, applicationId),
 		env.DB.prepare("DELETE FROM account_applications WHERE id = ?").bind(applicationId),
 	]);
+	await logAdminAction(env, auth.user?.id ?? null, "application_approve", "candidature", applicationId, `Candidature "${application.username}" approuvée avec rôle: ${role}`);
 	return Response.redirect(new URL("/users", request.url).toString(), 302);
 }
 
@@ -288,7 +292,9 @@ async function handleApplicationRejection(request: Request, env: Env): Promise<R
 	if (!auth.isAdmin) return new Response("Accès réservé aux administrateurs", { status: 403 });
 	const match = new URL(request.url).pathname.match(/^\/applications\/(\d+)\/delete$/);
 	if (!match) return new Response("Candidature invalide", { status: 400 });
-	await env.DB.prepare("DELETE FROM account_applications WHERE id = ?").bind(Number(match[1])).run();
+	const applicationId = Number(match[1]);
+	await env.DB.prepare("DELETE FROM account_applications WHERE id = ?").bind(applicationId).run();
+	await logAdminAction(env, auth.user?.id ?? null, "application_reject", "candidature", applicationId, "Candidature rejetée");
 	return Response.redirect(new URL("/users", request.url).toString(), 302);
 }
 
@@ -354,6 +360,8 @@ async function handleInitAdmin(request: Request, env: Env): Promise<Response> {
 	)
 		.bind(username, passwordHash)
 		.run();
+
+	await logAdminAction(env, null, "init_admin", "systeme", null, `Utilisateur admin créé: ${username}`);
 
 	return new Response(initAdminPage(null, "Compte administrateur créé. Vous pouvez vous connecter."), { headers: { "Content-Type": "text/html; charset=utf-8" } });
 }
@@ -678,6 +686,10 @@ export async function handleHtmlRoute(
 		return handleUserPasswordReset(request, env);
 	}
 
+	if (path.startsWith("/users/") && path.endsWith("/delete") && method === "POST") {
+		return handleUserDelete(request, env);
+	}
+
 	if (path === "/historique") {
 		return handleHistorique(request, env);
 	}
@@ -710,6 +722,24 @@ async function logHistory(
 			)
 			.run();
 	}
+}
+
+/**
+ * Enregistre une action administrative dans le journal logs_admin.
+ */
+async function logAdminAction(
+	env: Env,
+	utilisateurId: number | null,
+	action: string,
+	ressourceType: string | null,
+	ressourceId: number | null,
+	details: string | null
+): Promise<void> {
+	await env.DB.prepare(
+		`INSERT INTO logs_admin (utilisateur_id, action, ressource_type, ressource_id, details) VALUES (?, ?, ?, ?, ?)`
+	)
+		.bind(utilisateurId, action, ressourceType, ressourceId, details)
+		.run();
 }
 
 /* ------------------------------------------------------------------ */
@@ -1491,17 +1521,21 @@ async function handleStatutNew(request: Request, env: Env): Promise<Response> {
 	const last = await env.DB.prepare("SELECT MAX(position) as maxPos FROM statuts").first<{ maxPos: number | null }>();
 	const newPosition = (last!.maxPos ?? -1) + 1;
 
+	let newStatutId: number | null = null;
 	try {
-		await env.DB.prepare(
+		const result = await env.DB.prepare(
 			"INSERT INTO statuts (nom, couleur, position) VALUES (?, ?, ?)"
 		)
 			.bind(nom.trim(), couleur, newPosition)
 			.run();
+		newStatutId = (result.meta as any)?.last_row_id ?? null;
 	} catch (e) {
 		return new Response(statutsPage(auth, statuts.results, "Un statut avec ce nom existe déjà.", null), {
 			headers: { "Content-Type": "text/html; charset=utf-8" },
 		});
 	}
+
+	await logAdminAction(env, auth.user?.id ?? null, "statut_create", "statut", newStatutId, `Statut créé: ${nom.trim()}`);
 
 	return Response.redirect(new URL("/statuts/new", request.url).toString(), 302);
 }
@@ -1579,6 +1613,8 @@ async function handleStatutEdit(request: Request, env: Env): Promise<Response> {
 		.bind(nom.trim(), couleur, position, id)
 		.run();
 
+	await logAdminAction(env, auth.user?.id ?? null, "statut_edit", "statut", id, `Statut modifié: ${nom.trim()}`);
+
 	return Response.redirect(new URL("/statuts/new", request.url).toString(), 302);
 }
 
@@ -1607,6 +1643,8 @@ async function handleStatutDelete(request: Request, env: Env): Promise<Response>
 	}
 
 	await env.DB.prepare("DELETE FROM statuts WHERE id = ?").bind(id).run();
+
+	await logAdminAction(env, auth.user?.id ?? null, "statut_delete", "statut", id, `Statut supprimé (ID: ${id})`);
 
 	return Response.redirect(new URL("/statuts/new", request.url).toString(), 302);
 }
@@ -1730,6 +1768,8 @@ async function handleStatutTransfer(request: Request, env: Env): Promise<Respons
 			]);
 		}
 
+		await logAdminAction(env, auth.user?.id ?? null, "statut_transfer", "statut", toStatutId, `${nbPrairies} prairie(s) transférées du statut ${fromStatutId} vers ${toStatutId}`);
+
 		return Response.redirect(new URL("/statuts/new", request.url).toString(), 302);
 	}
 
@@ -1811,6 +1851,9 @@ async function handleUsers(request: Request, env: Env): Promise<Response> {
 		});
 	}
 
+	const url = new URL(request.url);
+	const deleted = url.searchParams.get("deleted") === "1";
+
 	const users = await env.DB.prepare("SELECT id, username, role, created_at FROM users ORDER BY username ASC").all<any>();
 	const applications = await env.DB.prepare(
 		"SELECT id, username, created_at FROM account_applications ORDER BY created_at ASC"
@@ -1835,7 +1878,7 @@ async function handleUsers(request: Request, env: Env): Promise<Response> {
 				</form>
 			</td>
 			<td>
-				${u.id !== (auth.user?.id) ? `<form method="POST" action="/users/${u.id}/reset-password" style="display:inline;" onsubmit="return confirm('Réinitialiser le mot de passe ?')"><button type="submit" class="btn small btn danger">Réinit MDP</button></form>` : ""}
+				${u.id !== (auth.user?.id) ? `<form method="POST" action="/users/${u.id}/reset-password" style="display:inline;" onsubmit="return confirm('Réinitialiser le mot de passe ?')"><button type="submit" class="btn small btn danger">Réinit MDP</button></form><form method="POST" action="/users/${u.id}/delete" style="display:inline;" onsubmit="return confirm('Supprimer ce compte ?')"><button type="submit" class="btn small btn danger">Supprimer</button></form>` : ""}
 			</td>
 		</tr>
 	`).join("");
@@ -1873,6 +1916,7 @@ async function handleUsers(request: Request, env: Env): Promise<Response> {
 			<button type="submit" class="btn">Enregistrer le message</button>
 		</form>
 		<h2>Comptes actifs</h2>
+		${flashHtml(deleted ? "Compte supprimé avec succès." : null, "success")}
 		<div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap; margin-bottom:1rem;">
 			<form method="GET" action="/prairies/export" style="display:inline;">
 				<button type="submit" class="btn">📥 Exporter CSV</button>
@@ -1898,15 +1942,95 @@ async function handleUsers(request: Request, env: Env): Promise<Response> {
 
 async function handleHistorique(request: Request, env: Env): Promise<Response> {
 	const auth = await buildAuthContext(request, env);
-	if (!auth.isAdmin) {
-		return new Response("<h1>Accès réservé aux administrateurs</h1><a href='/rapport'>Retour</a>", {
+	if (!auth.isAdmin && auth.user?.role !== "editeur") {
+		return new Response("<h1>Accès réservé aux administrateurs et éditeurs</h1><a href='/rapport'>Retour</a>", {
 			status: 403,
 			headers: { "Content-Type": "text/html; charset=utf-8" },
 		});
 	}
 
+	const url = new URL(request.url);
+	const exportType = url.searchParams.get("export");
+
+	// Export CSV : modifications de prairies
+	if (exportType === "prairies") {
+		const historique = await env.DB.prepare(`
+			SELECT h.*, p.nom as prairie_nom, u.username as utilisateur_username
+			FROM historique h
+			LEFT JOIN prairies p ON p.id = h.prairie_id
+			LEFT JOIN users u ON u.id = h.utilisateur_id
+			ORDER BY h.created_at DESC
+		`).all<any>();
+
+		const lines = ["Date,Prairie,Utilisateur,Action,Champ,Avant,Après"];
+		const escapeCsv = (v: any) => {
+			if (v === null || v === undefined) return '';
+			const s = String(v);
+			if (s.includes(',') || s.includes('"') || s.includes('\n')) {
+				return '"' + s.replace(/"/g, '""') + '"';
+			}
+			return s;
+		};
+		for (const h of historique.results) {
+			lines.push([
+				escapeCsv(h.created_at),
+				escapeCsv(h.prairie_nom ?? ""),
+				escapeCsv(h.utilisateur_username ?? ""),
+				escapeCsv(h.action),
+				escapeCsv(h.champ),
+				escapeCsv(h.valeur_avant ?? ""),
+				escapeCsv(h.valeur_apres ?? ""),
+			].join(','));
+		}
+
+		return new Response(lines.join('\n'), {
+			headers: {
+				'Content-Type': 'text/csv; charset=utf-8',
+				'Content-Disposition': 'attachment; filename="historique_prairies.csv"',
+			},
+		});
+	}
+
+	// Export CSV : actions administratives
+	if (exportType === "admin") {
+		const logs = await env.DB.prepare(`
+			SELECT l.*, u.username as utilisateur_username
+			FROM logs_admin l
+			LEFT JOIN users u ON u.id = l.utilisateur_id
+			ORDER BY l.created_at DESC
+		`).all<any>();
+
+		const lines = ["Date,Utilisateur,Action,Ressource Type,Ressource ID,Détails"];
+		const escapeCsv = (v: any) => {
+			if (v === null || v === undefined) return '';
+			const s = String(v);
+			if (s.includes(',') || s.includes('"') || s.includes('\n')) {
+				return '"' + s.replace(/"/g, '""') + '"';
+			}
+			return s;
+		};
+		for (const l of logs.results) {
+			lines.push([
+				escapeCsv(l.created_at),
+				escapeCsv(l.utilisateur_username ?? ""),
+				escapeCsv(l.action),
+				escapeCsv(l.ressource_type ?? ""),
+				escapeCsv(l.ressource_id ?? ""),
+				escapeCsv(l.details ?? ""),
+			].join(','));
+		}
+
+		return new Response(lines.join('\n'), {
+			headers: {
+				'Content-Type': 'text/csv; charset=utf-8',
+				'Content-Disposition': 'attachment; filename="historique_admin.csv"',
+			},
+		});
+	}
+
+	// Affichage normal : les deux types mélangés
 	const historique = await env.DB.prepare(`
-		SELECT h.*, p.nom as prairie_nom, u.username as utilisateur_username
+		SELECT h.*, p.nom as prairie_nom, u.username as utilisateur_username, 'prairie' as type
 		FROM historique h
 		LEFT JOIN prairies p ON p.id = h.prairie_id
 		LEFT JOIN users u ON u.id = h.utilisateur_id
@@ -1914,25 +2038,46 @@ async function handleHistorique(request: Request, env: Env): Promise<Response> {
 		LIMIT 200
 	`).all<any>();
 
-	const rows = historique.results.map((h: any) => `
+	const logsAdmin = await env.DB.prepare(`
+		SELECT l.*, u.username as utilisateur_username, 'admin' as type
+		FROM logs_admin l
+		LEFT JOIN users u ON u.id = l.utilisateur_id
+		ORDER BY l.created_at DESC
+		LIMIT 200
+	`).all<any>();
+
+	// Fusionner et trier par date décroissante, prendre les 200 plus récents
+	const allEntries = [...historique.results, ...logsAdmin.results]
+		.sort((a, b) => b.created_at.localeCompare(a.created_at))
+		.slice(0, 200);
+
+	const rows = allEntries.map((h: any) => {
+		const isPrairie = h.type === 'prairie';
+		return `
 		<tr>
 			<td>${h.created_at}</td>
-			<td>${escapeHtml(h.prairie_nom ?? "—")}</td>
+			<td>${isPrairie ? escapeHtml(h.prairie_nom ?? "—") : escapeHtml(h.ressource_type ?? "—")}</td>
 			<td>${escapeHtml(h.utilisateur_username ?? "—")}</td>
 			<td>${h.action}</td>
-			<td>${escapeHtml(h.champ)}</td>
-			<td>${escapeHtml(h.valeur_avant ?? "")}</td>
-			<td>${escapeHtml(h.valeur_apres ?? "")}</td>
+			<td>${isPrairie ? escapeHtml(h.champ) : escapeHtml(h.details ?? "")}</td>
+			<td>${isPrairie ? escapeHtml(h.valeur_avant ?? "") : ""}</td>
+			<td>${isPrairie ? escapeHtml(h.valeur_apres ?? "") : ""}</td>
+			<td><span class="badge" style="background:${isPrairie ? "#10b981" : "#3b82f6"}; color:white;">${isPrairie ? "Prairie" : "Admin"}</span></td>
 		</tr>
-	`).join("");
+		`;
+	}).join("");
 
 	return new Response(HTML(`
-		<h1>Historique des modifications</h1>
+		<h1>Historique de Modification</h1>
+		<div style="margin-bottom:1rem; display:flex; gap:0.5rem; flex-wrap:wrap;">
+			<a href="/historique?export=prairies" class="btn small">📥 Exporter prairies (CSV)</a>
+			<a href="/historique?export=admin" class="btn small">📥 Exporter admin (CSV)</a>
+		</div>
 		<table>
-			<thead><tr><th>Date</th><th>Prairie</th><th>Utilisateur</th><th>Action</th><th>Champ</th><th>Avant</th><th>Après</th></tr></thead>
+			<thead><tr><th>Date</th><th>Ressource</th><th>Utilisateur</th><th>Action</th><th>Détail / Champ</th><th>Avant</th><th>Après</th><th>Type</th></tr></thead>
 			<tbody>${rows}</tbody>
 		</table>
-		<p style="color:#666; font-size:0.9rem; margin-top:1rem;">Dernières 200 modifications.</p>
+		<p style="color:#666; font-size:0.9rem; margin-top:1rem;">Dernières 200 entrées (modifications prairies et actions administratives).</p>
 	`, "Historique", auth), { headers: { "Content-Type": "text/html; charset=utf-8" } });
 }
 
@@ -1973,6 +2118,8 @@ async function handleUserRoleChange(request: Request, env: Env): Promise<Respons
 		.bind(role, new Date().toISOString(), userId)
 		.run();
 
+	await logAdminAction(env, auth.user?.id ?? null, "user_role_change", "utilisateur", userId, `Rôle changé vers: ${role}`);
+
 	return Response.redirect(new URL("/users", request.url).toString(), 302);
 }
 
@@ -2007,9 +2154,15 @@ async function handleUserPasswordReset(request: Request, env: Env): Promise<Resp
 
 	const passwordHash = await hashPassword(tempPassword);
 
+	const targetUser = await env.DB.prepare("SELECT username FROM users WHERE id = ?")
+		.bind(userId)
+		.first<{ username: string }>();
+
 	await env.DB.prepare("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?")
 		.bind(passwordHash, new Date().toISOString(), userId)
 		.run();
+
+	await logAdminAction(env, auth.user?.id ?? null, "user_password_reset", "utilisateur", userId, `Mot de passe réinitialisé pour ${targetUser?.username ?? "utilisateur #" + userId}`);
 
 	// Afficher le mot de passe temporaire à l'admin
 	return new Response(HTML(`
@@ -2018,6 +2171,70 @@ async function handleUserPasswordReset(request: Request, env: Env): Promise<Resp
 		<p>Communiquez-le à l'utilisateur. Il devra le changer à sa prochaine connexion.</p>
 		<a href="/users" class="btn">Retour aux utilisateurs</a>
 	`, "Réinitialisation MDP", auth), { headers: { "Content-Type": "text/html; charset=utf-8" } });
+}
+
+/* ------------------------------------------------------------------ */
+/* SUPPRESSION D'UN COMPTE UTILISATEUR                                */
+/* ------------------------------------------------------------------ */
+
+async function handleUserDelete(request: Request, env: Env): Promise<Response> {
+	const auth = await buildAuthContext(request, env);
+	if (!auth.isAdmin) {
+		return new Response(
+			"<h1>Accès réservé aux administrateurs</h1><a href='/users'>Retour</a>",
+			{ status: 403, headers: { "Content-Type": "text/html; charset=utf-8" } }
+		);
+	}
+
+	const url = new URL(request.url);
+	const idMatch = url.pathname.match(/^\/users\/(\d+)\/delete$/);
+	if (!idMatch) {
+		return new Response("ID invalide", { status: 400 });
+	}
+
+	const userId = parseInt(idMatch[1], 10);
+
+	// On ne peut pas supprimer son propre compte
+	if (userId === (auth.user?.id ?? 0)) {
+		return new Response(
+			"<h1>Action interdite</h1><p>Vous ne pouvez pas supprimer votre propre compte.</p><a href='/users'>Retour</a>",
+			{ status: 400, headers: { "Content-Type": "text/html; charset=utf-8" } }
+		);
+	}
+
+	const user = await env.DB.prepare("SELECT username, role FROM users WHERE id = ?")
+		.bind(userId)
+		.first<{ username: string; role: string }>();
+	if (!user) {
+		return new Response("Utilisateur introuvable", { status: 404 });
+	}
+
+	// Empêcher de supprimer le dernier administrateur (évite de se verrouiller hors de l'application)
+	if (user.role === "admin") {
+		const adminCount = await env.DB.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'admin'")
+			.first<{ c: number }>();
+		if (adminCount!.c <= 1) {
+			return new Response(
+				"<h1>Action interdite</h1><p>Impossible de supprimer le dernier administrateur.</p><a href='/users'>Retour</a>",
+				{ status: 400, headers: { "Content-Type": "text/html; charset=utf-8" } }
+			);
+		}
+	}
+
+	// Révoquer les sessions et lever les références vers ce compte avant la suppression.
+	// L'historique des modifications est conservé (l'utilisateur y devient anonyme).
+	await env.DB.batch([
+		env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(userId),
+		env.DB.prepare("UPDATE historique SET utilisateur_id = NULL WHERE utilisateur_id = ?").bind(userId),
+		env.DB.prepare("UPDATE prairies SET attribution_user_id = NULL WHERE attribution_user_id = ?").bind(userId),
+		env.DB.prepare("UPDATE prairies SET created_by = NULL WHERE created_by = ?").bind(userId),
+		env.DB.prepare("UPDATE prairies SET updated_by = NULL WHERE updated_by = ?").bind(userId),
+		env.DB.prepare("DELETE FROM users WHERE id = ?").bind(userId),
+	]);
+
+	await logAdminAction(env, auth.user?.id ?? null, "user_delete", "utilisateur", userId, `Utilisateur supprimé: ${user.username}`);
+
+	return Response.redirect(new URL("/users?deleted=1", request.url).toString(), 302);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2064,6 +2281,8 @@ async function handlePrairiesExport(request: Request, env: Env): Promise<Respons
 	}
 
 	const csv = lines.join('\n');
+
+	await logAdminAction(env, auth.user?.id ?? null, "csv_export", "systeme", null, `Export de ${prairies.results.length} prairie(s) en CSV`);
 
 	return new Response(csv, {
 		headers: {
@@ -2132,7 +2351,7 @@ async function handlePrairiesImport(request: Request, env: Env): Promise<Respons
 		try {
 			await env.DB.prepare(
 				`INSERT INTO prairies (favori, cours_eau, foret_proximite, batiment, nom, proprietaire, localite, adresse, superficie, email, description, prix_cents, caution_cents, telephone, dernier_contact, derniere_visite, province, statut_id, attribution_user_id, created_at, updated_at, created_by, updated_by)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 			)
 				.bind(
 					row['favori'] === '1' || row['favori'] === 'true' ? 1 : 0,
@@ -2165,6 +2384,8 @@ async function handlePrairiesImport(request: Request, env: Env): Promise<Respons
 		}
 	}
 
+	await logAdminAction(env, auth.user?.id ?? null, "csv_import", "systeme", null, `Import CSV: ${imported} prairie(s) importée(s), ${errors.length} erreur(s)`);
+
 	return new Response(JSON.stringify({ imported, errors }), {
 		headers: { "Content-Type": "application/json" },
 	});
@@ -2194,10 +2415,11 @@ function parseCsvLine(line: string): string[] {
 			let end = line.indexOf(',', i);
 			if (end === -1) end = line.length;
 			fields.push(line.slice(i, end));
-			i = end + 1;
+			i = end;
 		}
 		if (i < line.length && line[i] === ',') i++;
 	}
+	if (line.endsWith(',')) fields.push('');
 	return fields;
 }
 

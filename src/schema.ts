@@ -63,6 +63,17 @@ export interface ApiOk<T = unknown> {
 	data?: T;
 }
 
+export interface LogAdminEntry {
+	id: number;
+	utilisateur_id: number | null;
+	utilisateur_username: string | null;
+	action: string;
+	ressource_type: string | null;
+	ressource_id: number | null;
+	details: string | null;
+	created_at: string;
+}
+
 export type Env = {
 	DB: D1Database;
 };

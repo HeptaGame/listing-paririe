@@ -27,6 +27,8 @@ Essais précédents : Trello, Monday.com, Plane — abandonnés (import échoué
 - Identifiant inconnu saisi sur la page de connexion → création d'une **candidature** avec identifiant et mot de passe haché.
 - Le candidat ne voit qu'un message configurable par les admins et un bouton pour supprimer sa candidature.
 - Les admins peuvent accepter une candidature en attribuant les droits de lecture, d'écriture ou d'administration, ou la refuser.
+- Les admins peuvent supprimer un compte existant depuis le panneau administrateur (`/users`) : ses sessions sont révoquées, ses attributions de prairies sont levées et le compte est supprimé. L'historique des modifications est conservé (l'utilisateur y devient anonyme).
+- Un utilisateur ne peut pas supprimer son propre compte, et le dernier administrateur ne peut pas être supprimé (évite de se retrouver sans aucun administrateur).
 
 ---
 
