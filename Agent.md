@@ -81,7 +81,7 @@ Affichage de toutes les prairies sous forme de tableau (une ligne = une prairie,
 
 ## Vue 2 — Kanban
 
-Tableau Kanban où chaque colonne correspond à un statut. On peut faire glisser une prairie d'un statut à un autre.
+Tableau Kanban où chaque colonne correspond à un statut. On peut faire glisser une prairie d'une colonne à l'autre pour changer son statut, et cliquer sur une carte pour l'ouvrir et la modifier.
 
 ---
 

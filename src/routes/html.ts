@@ -1204,18 +1204,13 @@ const kanbanPage = (
 		.map((s) => {
 			const cols = prairiesByStatut.get(s.id) ?? [];
 			const cardsHtml = cols
-				.map(
-					(p) => `
-				<div draggable="${canWrite(auth)}"
-					data-id="${p.id}" 
-					data-statut="${p.statut_id}"
-					style="border:1px solid #ccc; border-radius:0.5rem; padding:0.5rem; margin-bottom:0.5rem; background:${s.couleur || "#fff"}22; cursor:move;">
-					<strong>${escapeHtml(p.nom)}</strong><br>
-					<small style="color:#666;">${escapeHtml(p.localite ?? "")} — ${escapeHtml(p.attribution_username ?? "non attribué")}</small>
-					<div style="margin-top:0.5rem; font-size:0.75rem; color:#888;">ID: ${p.id}</div>
-				</div>
-			`
-				)
+				.map((p) => {
+					const inner = `<strong>${escapeHtml(p.nom)}</strong><br><small style="color:#666;">${escapeHtml(p.localite ?? "")} — ${escapeHtml(p.attribution_username ?? "non attribué")}</small><div style="margin-top:0.5rem; font-size:0.75rem; color:#888;">ID: ${p.id}</div>`;
+					if (canWrite(auth)) {
+						return `<a href="/prairie/edit/${p.id}" draggable="true" data-id="${p.id}" data-statut="${p.statut_id}" style="display:block; text-decoration:none; color:inherit; border:1px solid #ccc; border-radius:0.5rem; padding:0.5rem; margin-bottom:0.5rem; background:${s.couleur || "#fff"}22; cursor:move;" title="Modifier cette prairie">${inner}</a>`;
+					}
+					return `<div draggable="false" data-id="${p.id}" data-statut="${p.statut_id}" style="border:1px solid #ccc; border-radius:0.5rem; padding:0.5rem; margin-bottom:0.5rem; background:${s.couleur || "#fff"}22;">${inner}</div>`;
+				})
 				.join("");
 
 			return `
@@ -1248,10 +1243,12 @@ const kanbanPage = (
 		<script>
 			const columns = document.querySelectorAll(".kanban-column");
 			let draggedCard = null;
+			let justDragged = false;
 
 			document.querySelectorAll("[draggable=true]").forEach(card => {
 				card.addEventListener("dragstart", (e) => {
 					draggedCard = card;
+					justDragged = true;
 					e.dataTransfer.setData("text/plain", card.dataset.id);
 					e.dataTransfer.setData("statut", card.dataset.statut);
 					card.style.opacity = "0.4";
@@ -1259,6 +1256,13 @@ const kanbanPage = (
 				card.addEventListener("dragend", () => {
 					card.style.opacity = "1";
 					draggedCard = null;
+					justDragged = false;
+				});
+				card.addEventListener("click", (e) => {
+					if (justDragged) {
+						justDragged = false;
+						e.preventDefault();
+					}
 				});
 			});
 
