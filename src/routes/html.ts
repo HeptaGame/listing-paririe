@@ -1255,7 +1255,7 @@ const kanbanPage = (
 				});
 				card.addEventListener("dragend", () => {
 					card.style.opacity = "1";
-					draggedCard = null;
+			
 					justDragged = false;
 				});
 				card.addEventListener("click", (e) => {
@@ -1285,6 +1285,7 @@ const kanbanPage = (
 
 					try {
 						const response = await fetch(\`/api/prairies/\${prairieId}/statut\`, {
+						credentials: "include",
 							method: "POST",
 							headers: { "Content-Type": "application/json" },
 							body: JSON.stringify({ statut_id: parseInt(nouveauStatut, 10) })
