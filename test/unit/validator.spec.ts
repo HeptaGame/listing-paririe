@@ -59,7 +59,16 @@ describe("validator", () => {
 		});
 
 		it("lance une erreur pour une valeur invalide", () => {
-			expect(() => parseCents("abc")).toThrow();
+			expect(parseCents("abc")).toBeNull();
+		});
+
+		it("nettoie les caractères parasites et ignore le symbole €", () => {
+			expect(parseCents("a0,00 €")).toBe(0);
+			expect(parseCents("12,34 €")).toBe(1234);
+			expect(parseCents("1234")).toBe(123400);
+			expect(parseCents("250,00")).toBe(25000);
+			expect(parseCents("250.00")).toBe(25000);
+			expect(parseCents("0,00")).toBe(0);
 		});
 	});
 

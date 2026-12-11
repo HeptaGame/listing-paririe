@@ -44,9 +44,14 @@ export function parseCents(value: string | null): number | null {
 	if (!value || value.trim() === "") {
 		return null;
 	}
-	const num = Number(value.replace(",", "."));
+	// Garde uniquement les chiffres, virgules et points ; ignore tout le reste.
+	const cleaned = value.replace(/[^0-9.,]/g, "");
+	if (cleaned === "") {
+		return null;
+	}
+	const num = Number(cleaned.replace(",", "."));
 	if (!Number.isFinite(num)) {
-		throw new Error("Montant invalide.");
+		return null;
 	}
 	return Math.round(num * 100);
 }

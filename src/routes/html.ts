@@ -994,28 +994,15 @@ async function handlePrairieCreate(
 
 	let prixCents: number | null = null;
 	let cautionCents: number | null = null;
-	try {
-		prixCents = parseCents(formData.get("prix_cents") as string | null);
-		cautionCents = parseCents(formData.get("caution_cents") as string | null);
-	} catch (e) {
-		return new Response(
-			prairieFormPage(
-				auth,
-				"new",
-				null,
-				statuts,
-				e instanceof Error ? e.message : "Montant invalide."
-			),
-			{ headers: { "Content-Type": "text/html; charset=utf-8" } }
-		);
-	}
+	prixCents = parseCents(formData.get("prix_cents") as string | null);
+	cautionCents = parseCents(formData.get("caution_cents") as string | null);
 
 	const statutId = parseInt((formData.get("statut_id") as string) || "0", 10);
 	const now = new Date().toISOString();
 
 	const result = await env.DB.prepare(
 		`INSERT INTO prairies (favori, cours_eau, foret_proximite, batiment, nom, proprietaire, localite, adresse, superficie, email, description, prix_cents, caution_cents, telephone, dernier_contact, derniere_visite, province, statut_id, attribution_user_id, created_at, updated_at, created_by, updated_by)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	)
 		.bind(
 			formData.get("favori") === "1" ? 1 : 0,
@@ -1098,21 +1085,8 @@ async function handlePrairieUpdate(
 
 	let prixCents: number | null = null;
 	let cautionCents: number | null = null;
-	try {
-		prixCents = parseCents(formData.get("prix_cents") as string | null);
-		cautionCents = parseCents(formData.get("caution_cents") as string | null);
-	} catch (e) {
-		return new Response(
-			prairieFormPage(
-				auth,
-				"edit",
-				oldPrairie,
-				statuts,
-				e instanceof Error ? e.message : "Montant invalide."
-			),
-			{ headers: { "Content-Type": "text/html; charset=utf-8" } }
-		);
-	}
+	prixCents = parseCents(formData.get("prix_cents") as string | null);
+	cautionCents = parseCents(formData.get("caution_cents") as string | null);
 
 	const now = new Date().toISOString();
 
