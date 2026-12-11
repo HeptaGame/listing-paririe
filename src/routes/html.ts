@@ -1290,8 +1290,8 @@ const kanbanPage = (
 							location.reload();
 							return;
 						}
-						card.dataset.statut = nouveauStatut;
-						col.appendChild(card);
+						draggedCard.dataset.statut = nouveauStatut;
+						col.appendChild(draggedCard);
 					} catch (err) {
 						alert("Erreur réseau.");
 						location.reload();
